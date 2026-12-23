@@ -1,0 +1,12 @@
+*.o
+*.ko
+*.mod
+*.mod.c
+.*.cmd
+Module.symvers
+modules.order
+.tmp_versions/
+app/my_threads
+demo/demo_threads
+tests/test_syscall_errors
+results/

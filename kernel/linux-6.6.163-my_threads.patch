@@ -1,0 +1,252 @@
+diff --git a/arch/x86/entry/syscalls/syscall_32.tbl b/arch/x86/entry/syscalls/syscall_32.tbl
+index 38db5ef23..63fcc6ba5 100644
+--- a/arch/x86/entry/syscalls/syscall_32.tbl
++++ b/arch/x86/entry/syscalls/syscall_32.tbl
+@@ -457,3 +457,4 @@
+ 450	i386	set_mempolicy_home_node		sys_set_mempolicy_home_node
+ 451	i386	cachestat		sys_cachestat
+ 452	i386	fchmodat2		sys_fchmodat2
++454	i386	hello_world		sys_hello_world
+diff --git a/arch/x86/entry/syscalls/syscall_64.tbl b/arch/x86/entry/syscalls/syscall_64.tbl
+index 1d6eee30e..291b11950 100644
+--- a/arch/x86/entry/syscalls/syscall_64.tbl
++++ b/arch/x86/entry/syscalls/syscall_64.tbl
+@@ -375,6 +375,8 @@
+ 451	common	cachestat		sys_cachestat
+ 452	common	fchmodat2		sys_fchmodat2
+ 453	64	map_shadow_stack	sys_map_shadow_stack
++454	common	hello_world	sys_hello_world
++455	common	my_threads	sys_my_threads
+ 
+ #
+ # Due to a historical design error, certain syscalls are numbered differently
+diff --git a/include/linux/syscalls.h b/include/linux/syscalls.h
+index 8109d9f0e..89e221bda 100644
+--- a/include/linux/syscalls.h
++++ b/include/linux/syscalls.h
+@@ -951,6 +951,10 @@ asmlinkage long sys_cachestat(unsigned int fd,
+ 		struct cachestat_range __user *cstat_range,
+ 		struct cachestat __user *cstat, unsigned int flags);
+ asmlinkage long sys_map_shadow_stack(unsigned long addr, unsigned long size, unsigned int flags);
++asmlinkage long sys_hello_world(void);
++struct mt_thread_info;
++asmlinkage long sys_my_threads(pid_t pid, struct mt_thread_info __user *buf,
++			       unsigned int capacity);
+ 
+ /*
+  * Architecture-specific system calls
+diff --git a/include/uapi/linux/my_threads.h b/include/uapi/linux/my_threads.h
+new file mode 100644
+index 000000000..829e7555b
+--- /dev/null
++++ b/include/uapi/linux/my_threads.h
+@@ -0,0 +1,40 @@
++#ifndef MY_THREADS_H
++#define MY_THREADS_H
++
++#include <linux/types.h>
++#include <linux/ioctl.h>
++
++#define MT_COMM_LEN 16
++
++struct mt_thread_info {
++	__s32 tid;                  // identifikator niti
++	__s32 tgid;                 // identifikator grupe niti
++	char  comm[MT_COMM_LEN];    // nazi niti
++	__u32 state;                // trenutno stanje niti. ASCII slovo stanja: R, S, D, T... 
++	__s32 prio;                 // prioritet niti
++	__s32 nice;                 // nice vrednost niti
++	__u32 policy;               // politika rasporedjivanja
++	__s32 cpu;                  // identifikator procesora 
++	__u32 reserved;             // popuna, uvek 0
++	__u64 cpus_allowed;         // skup procesora na kojima nit moze da se izvrsava
++	__u64 utime_ns;             // procesorsko vreme u korisnickom rezimu
++	__u64 stime_ns;             // procesorsko vreme u kernel rezimu
++	__u64 nvcsw;                // broj dobrovoljnih promena konteksta
++	__u64 nivcsw;               // broj nedobrovoljnih promena konteksta
++};
++
++struct mt_request {
++	__s32 pid;            // ulaz: PID procesa
++	__u32 capacity;       // ulaz: broj mesta u baferu
++	__u32 count;          // izlaz: ukupan broj niti u procesu
++	__u32 flags;          // ulaz: mora biti 0
++	__u64 buf;            // ulaz: adresa bafera, kao broj
++};
++
++#define MT_IOC_MAGIC   'q'
++#define MT_GET_THREADS _IOWR(MT_IOC_MAGIC, 1, struct mt_request)
++
++_Static_assert(sizeof(struct mt_thread_info) == 88, "mt_thread_info: velicina");
++_Static_assert(sizeof(struct mt_request) == 24, "mt_request: velicina");
++
++#endif
+\ No newline at end of file
+diff --git a/init/Kconfig b/init/Kconfig
+index 9d436e9b4..ba90388e5 100644
+--- a/init/Kconfig
++++ b/init/Kconfig
+@@ -1520,6 +1520,21 @@ config SYSFS_SYSCALL
+ 
+ 	  If unsure say Y here.
+ 
++config HELLO_WORLD_SYSCALL
++	bool "hello_world system call"
++	default y
++	help
++	  Adds the hello_world system call, which writes "Hello World!"
++	  to the kernel log and returns 0. If unsure, say Y.
++
++config MY_THREADS_SYSCALL
++	bool "my_threads system call"
++	default y
++	help
++	  Adds the my_threads system call, which returns scheduling and
++	  accounting information about all threads of a process.
++	  If unsure, say Y.
++
+ config FHANDLE
+ 	bool "open by fhandle syscalls" if EXPERT
+ 	select EXPORTFS
+diff --git a/kernel/Makefile b/kernel/Makefile
+index ce105a555..a5c0ddaa0 100644
+--- a/kernel/Makefile
++++ b/kernel/Makefile
+@@ -159,3 +159,5 @@ $(obj)/kheaders_data.tar.xz: FORCE
+ 	$(call cmd,genikh)
+ 
+ clean-files := kheaders_data.tar.xz kheaders.md5
++obj-$(CONFIG_HELLO_WORLD_SYSCALL) += hello_world.o
++obj-$(CONFIG_MY_THREADS_SYSCALL) += my_threads.o
+diff --git a/kernel/hello_world.c b/kernel/hello_world.c
+new file mode 100644
+index 000000000..9df8ea930
+--- /dev/null
++++ b/kernel/hello_world.c
+@@ -0,0 +1,10 @@
++// SPDX-License-Identifier: GPL-2.0
++#include <linux/kernel.h>
++#include <linux/syscalls.h>
++
++SYSCALL_DEFINE0(hello_world)
++{
++	pr_info("Hello World!\n");
++	printk("Hello World printk!\n");
++	return 0;
++}
+diff --git a/kernel/my_threads.c b/kernel/my_threads.c
+new file mode 100644
+index 000000000..ec5feb9d5
+--- /dev/null
++++ b/kernel/my_threads.c
+@@ -0,0 +1,96 @@
++// SPDX-License-Identifier: GPL-2.0
++
++#include <linux/kernel.h>
++#include <linux/syscalls.h>
++#include <linux/errno.h>
++#include <linux/slab.h>
++#include <linux/mm.h>
++#include <linux/string.h>
++#include <linux/uaccess.h>
++#include <linux/sched.h>
++#include <linux/sched/signal.h>
++#include <linux/sched/task.h>
++#include <linux/sched/cputime.h>
++#include <linux/pid.h>
++#include <linux/ptrace.h>
++#include <linux/rcupdate.h>
++#include <linux/cpumask.h>
++#include <linux/my_threads.h>
++
++#define MT_MAX_CAPACITY 4096
++
++static void mythr_fill(struct mt_thread_info *e, struct task_struct *t)
++{
++	u64 ut, st;
++
++	memset(e, 0, sizeof(*e));
++	e->tid = task_pid_vnr(t);
++	e->tgid = task_tgid_vnr(t);
++	get_task_comm(e->comm, t);
++	e->state = (unsigned char)task_state_to_char(t);
++	e->prio = t->prio;
++	e->nice = task_nice(t);
++	e->policy = t->policy;
++	e->cpu = task_cpu(t);
++	e->cpus_allowed = (u64)cpumask_bits(&t->cpus_mask)[0];
++	task_cputime_adjusted(t, &ut, &st);
++	e->utime_ns = ut;
++	e->stime_ns = st;
++	e->nvcsw = t->nvcsw;
++	e->nivcsw = t->nivcsw;
++}
++
++SYSCALL_DEFINE3(my_threads, pid_t, pid, struct mt_thread_info __user *, buf, unsigned int, capacity)
++{
++	struct mt_thread_info *kbuf = NULL;
++	struct task_struct *task, *t;
++	unsigned int total = 0, filled = 0;
++	long ret;
++
++	if (pid <= 0)
++		return -EINVAL;
++	if (capacity > MT_MAX_CAPACITY)
++		return -E2BIG;
++	if (capacity) {
++		if (!buf || !access_ok(buf, (size_t)capacity * sizeof(*buf)))
++			return -EFAULT;
++
++		kbuf = kvcalloc(capacity, sizeof(*kbuf), GFP_KERNEL);
++		if (!kbuf)
++			return -ENOMEM;
++	}
++
++	rcu_read_lock();
++	task = get_pid_task(find_vpid(pid), PIDTYPE_PID);
++	rcu_read_unlock();
++	if (!task) {
++		ret = -ESRCH;
++		goto out;
++	}
++
++	if (!ptrace_may_access(task, PTRACE_MODE_READ_REALCREDS)) {
++		ret = -EPERM;
++		goto out_put;
++	}
++
++	rcu_read_lock();
++	for_each_thread(task, t) {
++		if (filled < capacity)
++			mythr_fill(&kbuf[filled++], t);
++		total++;
++	}
++	rcu_read_unlock();
++
++	if (filled &&
++	    copy_to_user(buf, kbuf, filled * sizeof(*kbuf))) {
++		ret = -EFAULT;
++		goto out_put;
++	}
++	ret = total;
++
++out_put:
++	put_task_struct(task);
++out:
++	kvfree(kbuf);
++	return ret;
++}
+\ No newline at end of file
+diff --git a/kernel/sys_ni.c b/kernel/sys_ni.c
+index e8e117787..5a90ba7bd 100644
+--- a/kernel/sys_ni.c
++++ b/kernel/sys_ni.c
+@@ -289,6 +289,8 @@ COND_SYSCALL(modify_ldt);
+ COND_SYSCALL(vm86);
+ COND_SYSCALL(kexec_file_load);
+ COND_SYSCALL(map_shadow_stack);
++COND_SYSCALL(hello_world);
++COND_SYSCALL(my_threads);
+ 
+ /* s390 */
+ COND_SYSCALL(s390_pci_mmio_read);
